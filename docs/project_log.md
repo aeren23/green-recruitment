@@ -267,3 +267,12 @@
 * **Issues & Resolutions:** A local headless-browser preview was blocked by the permission classifier, so diagram rendering is checked on GitHub after the push.
 
 ---
+
+---
+### [2026-12-22 15:22:29] — Claude Code
+* **Action/Task:** Checked README rendering on GitHub and made the pipeline flowchart compact.
+* **Files Affected:** `README.md`, `docs/project_log.md`
+* **Details/Decisions:** Both SVG charts and all four Mermaid diagrams render. The pipeline flowchart was about 2,470 px tall, so it is now three left-to-right stages with the same steps.
+* **Issues & Resolutions:** Two diagrams looked empty at first; they only load late in the viewer and render without changes.
+
+---

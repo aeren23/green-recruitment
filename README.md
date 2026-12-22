@@ -58,26 +58,32 @@ The saving is larger when a posting attracts more applicants: the baseline's LLM
 
 ```mermaid
 flowchart TD
-    A([CV upload]) --> B["Extract text in memory<br/>PDF is never written to disk"]
-    B --> C{"Same CV already<br/>applied to this posting?"}
-    C -- yes --> X([Blocked as duplicate])
-    C -- no --> D{"Parse cache hit?<br/>HMAC of the text"}
-    D -- no --> E["Rule-based section parsing<br/>contact data separated"]
-    D -- yes --> F
-    E --> F["Candidate previews, corrects, confirms"]
-    F --> G{"Hard filters<br/>experience, language, location"}
-    G -- fails --> R["Reason-coded decision record<br/>application deleted"]
-    G -- passes --> H["Embed changed sections only"]
-    H --> I["Score matrix<br/>requirements × sections"]
-    I --> J{"Newly in the<br/>top 5?"}
-    J -- yes --> K["Local LLM writes a short summary"]
-    J -- no --> L
-    K --> L([Ranked, anonymous list])
+    subgraph intake["1. Intake"]
+        direction LR
+        A([CV upload]) --> B["Text extracted<br/>in memory"]
+        B --> C{{"Same CV on<br/>this posting?"}}
+        C -- yes --> X([Blocked])
+        C -- no --> D["Parsed by rules,<br/>or cache reused"]
+        D --> F["Candidate<br/>confirms"]
+    end
+    subgraph screen["2. Filter and score"]
+        direction LR
+        G{{"Hard filters"}} -- fails --> R["Reason-coded record,<br/>application deleted"]
+        G -- passes --> H["Changed sections<br/>embedded"]
+        H --> I["Score<br/>matrix"]
+    end
+    subgraph rank["3. Rank"]
+        direction LR
+        J{{"Newly in<br/>the top 5?"}} -- yes --> K["Local LLM writes<br/>a short summary"]
+        J -- no --> L([Ranked, anonymous list])
+        K --> L
+    end
+    intake --> screen --> rank
 
     classDef cheap fill:#e8f4ec,stroke:#1f7a4d,color:#14261d
     classDef llm fill:#fde9c8,stroke:#c47f12,color:#14261d
     classDef stop fill:#eef0ef,stroke:#7d8f86,color:#14261d
-    class B,E,F,H,I cheap
+    class B,D,F,H,I cheap
     class K llm
     class X,R stop
 ```
