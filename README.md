@@ -1,213 +1,271 @@
-# Green Hiring Pipeline
+<div align="center">
 
-## Proje
+# 🌱 Green Hiring Pipeline
 
-Green Hiring Pipeline, özgeçmiş ön eleme sürecini kademeli (tiered), veri açısından minimal ve ölçülebilir kılan tek servisli bir FastAPI uygulamasıdır. Aynı kod, benchmark CLI'ı (`bench/`) tarafından da çalıştırılır. İddia şudur: aynı veri ve aynı makinede, kademeli ve veri minimizasyonlu bir hat, geleneksel bir hatta göre başvuru başına daha az enerji, depolama ve LLM çağrısı harcar ve kısa liste kalitesi kabul edilebilir kalır. Bu iddia `bench/` ile ölçülür; demo uygulama aynı mantığı canlı gösterir, rapordaki sayılar benchmark'tan gelir. Arayüz Türkçedir; kod, komutlar ve tanımlayıcılar İngilizcedir.
+**Tiered, data-minimal and measurable CV pre-screening.**
+The large language model reads only the candidates that need it, and every claim is measured.
 
-Tasarım `docs/SPEC.md` dosyasındadır, görev sırası ve kabul kriterleri `docs/TASKS.md` dosyasındadır.
+![Python](https://img.shields.io/badge/Python-3.13-1f4d3a)
+![FastAPI](https://img.shields.io/badge/FastAPI-server--rendered-1f4d3a)
+![SQLite](https://img.shields.io/badge/SQLite-single%20file-1f4d3a)
+![Ollama](https://img.shields.io/badge/LLM-local%20via%20Ollama-1f4d3a)
+![Tests](https://img.shields.io/badge/tests-1075%20passing-2e7d4f)
 
-## Kurulum
+[Results](#results) · [How it works](#how-it-works) · [Privacy](#privacy-by-design) · [Quick start](#quick-start) · [Benchmark](#benchmark-and-methodology) · [Limitations](#limitations)
 
-Gereksinimler: Windows 11, Python 3.13, CUDA destekli PyTorch (makinede önceden kurulu; ölçümlerde `torch 2.6.0+cu124` kullanıldı), NVIDIA GPU ve Ollama.
+</div>
 
-### 1. Sanal ortam ve bağımlılıklar
+---
+
+## The problem
+
+Digital hiring creates compute and storage load that nobody needs: PDFs are kept forever, the same CV is processed again for every application, every CV is read by a large language model, and personal data outlives its purpose.
+
+| | Conventional pipeline | Green Hiring Pipeline |
+|---|---|---|
+| Uploaded PDF | stored on disk | read in memory, never written to disk |
+| Same CV, second application | parsed again | reused from the cache |
+| Who the LLM reads | every CV, in full | only the top 5 of a posting, matched sections only |
+| Ranking | LLM score | embedding similarity matrix |
+| Personal data | kept indefinitely | deleted by retention rules |
+
+## Results
+
+Measured on one laptop with the same data for both pipelines. The success criteria were fixed **before** measuring.
+
+![Green pipeline compared with the baseline](docs/assets/results-overview.svg)
+
+| Criterion | Rule | Scenario A: 300 applications | Default: 111 applications |
+|---|---|---|---|
+| Net energy per application | green < baseline | ✅ **−67.7%** | ✅ **−31.8%** |
+| LLM calls | green < baseline | ✅ 300 → 60 | ✅ 111 → 44 |
+| Storage after retention | green < baseline | ✅ 9.66 MB → 213 KB | ✅ 3.78 MB → 147 KB |
+| Shortlist quality (precision@10) | green ≥ baseline − 0.10 | ✅ 0.867 → 0.900 | ✅ 0.500 → 0.600 |
+
+*Scenario A:* each CV applies once (about 100 applicants per posting). *Default:* each CV applies to two postings and 10% are repeat applications (about 37 applicants per posting). Both use 3 repeats per pipeline.
+
+The saving is larger when a posting attracts more applicants: the baseline's LLM calls grow with every application, while the green pipeline calls the LLM only when someone **newly enters the top 5**, which happens less and less often as applications accumulate.
+
+> **Projection, not a measurement:** at 1 million applications per year, Scenario A extrapolates linearly to **22.3 kWh → 7.2 kWh** of net energy.
+
+### Where the energy goes
+
+![Energy per pipeline stage](docs/assets/energy-by-stage.svg)
+
+91% of the baseline's energy is LLM scoring. One LLM scoring call costs about 76 mWh, while embedding one CV costs about 1.8 mWh, roughly **40 times less**. Moving the expensive step to the end and giving it less to do is the whole idea.
+
+## How it works
+
+```mermaid
+flowchart TD
+    A([CV upload]) --> B["Extract text in memory<br/>PDF is never written to disk"]
+    B --> C{"Same CV already<br/>applied to this posting?"}
+    C -- yes --> X([Blocked as duplicate])
+    C -- no --> D{"Parse cache hit?<br/>HMAC of the text"}
+    D -- no --> E["Rule-based section parsing<br/>contact data separated"]
+    D -- yes --> F
+    E --> F["Candidate previews, corrects, confirms"]
+    F --> G{"Hard filters<br/>experience, language, location"}
+    G -- fails --> R["Reason-coded decision record<br/>application deleted"]
+    G -- passes --> H["Embed changed sections only"]
+    H --> I["Score matrix<br/>requirements × sections"]
+    I --> J{"Newly in the<br/>top 5?"}
+    J -- yes --> K["Local LLM writes a short summary"]
+    J -- no --> L
+    K --> L([Ranked, anonymous list])
+
+    classDef cheap fill:#e8f4ec,stroke:#1f7a4d,color:#14261d
+    classDef llm fill:#fde9c8,stroke:#c47f12,color:#14261d
+    classDef stop fill:#eef0ef,stroke:#7d8f86,color:#14261d
+    class B,E,F,H,I cheap
+    class K llm
+    class X,R stop
+```
+
+No LLM is used for parsing, filtering or scoring.
+
+### Scoring: a small matrix instead of a large model
+
+Each requirement of a posting is compared with each section of a CV. The best-matching section counts for that requirement, weighted by how strong the section is as proof.
+
+```mermaid
+flowchart LR
+    Q["Posting requirements<br/>weights 1 to 3"] --> M["Cosine similarity<br/>m × n matrix"]
+    S["CV sections"] --> M
+    M --> W["× section coefficient"]
+    W --> B["Best section per requirement"]
+    B --> Z["Weighted average = score"]
+```
+
+| Section type | Coefficient | Counts as |
+|---|---|---|
+| Experience, Project | 1.0 | evidence |
+| Certification, Education | 0.8 | |
+| Summary | 0.7 | |
+| Skills | 0.6 | claim |
+
+So a list of keywords cannot replace real experience, and a matching experience is found even when it uses different words. The employer sees the whole matrix, so every ranking can be explained. There is no vector database: the matrix is tiny and NumPy is enough.
+
+### Architecture
+
+A single process, server-rendered, with no JavaScript framework and no build step.
+
+```mermaid
+flowchart LR
+    U(["Candidate / Employer"]) -->|HTML forms| W["web<br/>FastAPI + Jinja2"]
+    CLI(["bench CLI"]) --> P
+    W --> P["pipeline<br/>shared flow"]
+    P --> IN["ingest<br/>PDF, sections, contact"]
+    P --> SC["scoring<br/>embeddings, filters, matrix"]
+    P --> LM["llm<br/>top-k summaries"]
+    P --> PR["privacy<br/>retention"]
+    P --> GR["green<br/>stage tracker, counters"]
+    SC --> E5["multilingual-e5-small<br/>loaded once at start-up"]
+    LM -->|HTTP, localhost| O["Ollama<br/>qwen2.5:3b"]
+    P --> DB[("SQLite")]
+    GR --> CC["CodeCarbon"]
+```
+
+The benchmark and the web app run the **same pipeline code**, so what is measured is what is demonstrated.
+
+## Privacy by design
+
+The project follows the principles of KVKK, the Turkish data protection law.
+
+```mermaid
+stateDiagram-v2
+    state "Decision record only" as Decision
+    [*] --> Draft: upload
+    Draft --> Ranked: confirm and pass filters
+    Draft --> Decision: fail a hard filter
+    Draft --> Deleted: 24 h expiry or posting closed
+    Ranked --> Shortlisted: employer shortlists
+    Ranked --> Decision: posting closed, not selected
+    Shortlisted --> Deleted: finalized or 30 days after closing
+    Decision --> Deleted: 30 days
+    Deleted --> [*]
+```
+
+- **Blind screening:** name, e-mail and phone live in a separate table and appear to the employer only after shortlisting.
+- **Data minimisation:** no photo, age, gender or marital status is extracted.
+- **Explainable rejection:** every elimination leaves a reason code, so the candidate can object. Unknown information never eliminates anyone.
+- **Reference-counted deletion:** when a candidate has no application left, the profile, sections and contact data are removed, including the cache.
+- **Clean logs:** only ids and the first 8 characters of the keyed hash.
+
+## Quick start
+
+**Requirements:** Python 3.13, an NVIDIA GPU with a CUDA build of PyTorch already installed, and [Ollama](https://ollama.com). Developed and measured on Windows 11 with `torch 2.6.0+cu124`.
 
 ```powershell
+# 1. Virtual environment that reuses the system-wide CUDA torch
 python -m venv --system-site-packages .venv
 .venv/Scripts/python -m pip install -e .
-```
 
-`--system-site-packages` sayesinde sanal ortam sistemdeki CUDA destekli torch'u görür. `torch` bağımlılık listesinde yoktur; kurulum sırasında yeniden kurulmamalı ve sürümü değiştirilmemelidir. Kurulumdan sonra kontrol edin:
-
-```powershell
-.venv/Scripts/python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
-```
-
-`torch.cuda.is_available()` `True` dönmelidir.
-
-### 2. Ortam dosyası
-
-```powershell
+# 2. Settings: then set HASH_SECRET and EMPLOYER_TOKEN in .env to random values
 Copy-Item .env.example .env
-```
-
-`.env` içindeki `HASH_SECRET` ve `EMPLOYER_TOKEN` değerlerini rastgele değerlerle değiştirin:
-
-```powershell
 .venv/Scripts/python -c "import secrets; print(secrets.token_hex(32))"
-```
 
-`HASH_SECRET` değişirse tüm `raw_hash` değerleri değişir ve mevcut parse önbelleği işe yaramaz. Bu değerler repoya ya da README'ye yazılmamalıdır.
-
-### 3. Embedding modelini bir kez indirin
-
-```powershell
+# 3. Download the embedding model and the LLM once
 .venv/Scripts/python -c "from huggingface_hub import snapshot_download; snapshot_download('intfloat/multilingual-e5-small')"
-```
-
-`.env` içindeki `EMBED_LOCAL_FILES_ONLY=true` ayarı modeli yalnızca yerel önbellekten yükler; uygulama açılışta ağa çıkmaz. Önbellekte model yoksa uygulama hata mesajı verir.
-
-### 4. Ollama ve yerel LLM
-
-Ollama'yı resmi sitesinden kurun, ardından:
-
-```powershell
 ollama pull qwen2.5:3b
-ollama ps
-```
 
-`ollama ps` çıktısındaki `PROCESSOR` sütunu `100% GPU` göstermelidir. Ollama `http://localhost:11434` adresinde çalışmalıdır (`OLLAMA_URL`). Ollama çalışmıyorsa uygulama çalışmaya devam eder, yalnızca özet alanı boş kalır (SPEC §6.6).
-
-### 5. Veri seti (yalnızca benchmark için)
-
-Kaggle `snehaanbhawal/resume-dataset` veri setini `data/raw/` altında şu yapıda yerleştirin:
-
-```
-data/raw/Resume/Resume.csv
-data/raw/data/data/<KATEGORİ>/<ID>.pdf
-```
-
-`data/` klasörü git dışındadır. Yapıyı kontrol edin (kök dizin `--root` ile verilebilir):
-
-```powershell
-.venv/Scripts/python -m bench dataset-stats
-```
-
-Beklenen değerler: 24 kategori, 2484 kayıt, 2484 PDF, 0 eksik PDF.
-
-## Çalıştırma
-
-### Demo ilanları
-
-```powershell
+# 4. Load three demo postings and run
 .venv/Scripts/python -m app.seed
+.venv/Scripts/python -m uvicorn app.main:app
 ```
 
-Üç demo ilanı oluşturur: Backend Developer, Accountant ve HR Specialist.
+`torch` is deliberately absent from the dependency list; do not reinstall it. If Ollama is not running, the app keeps working and only the summaries stay empty.
 
-### Uygulama
+| Page | URL |
+|---|---|
+| Candidate: open postings | http://127.0.0.1:8000/ |
+| Employer: sign in with `EMPLOYER_TOKEN` | http://127.0.0.1:8000/employer/login |
+| Green panel: counters, benchmark, page weight, retention | http://127.0.0.1:8000/green |
+
+The interface is in Turkish.
+
+### Try the ranking
+
+[`docs/demo/`](docs/demo) has five fictional CVs. Upload them to the **Backend Developer** posting:
+
+| CV | What it shows | Result |
+|---|---|---|
+| `demo-cv.pdf` | a solid backend developer | 1st (0.855) |
+| `demo-cv-paraphrase.pdf` | never says "REST", "API", "backend" or "database" | 2nd (0.840): matched by meaning |
+| `demo-cv-frontend.pdf` | partial fit | 3rd (0.818) |
+| `demo-cv-keywords.pdf` | marketing experience, technical keywords under Skills | 4th (0.780) |
+| `demo-cv-junior.pdf` | under the 2-year minimum | eliminated, with a reason |
+
+Experience is counted up to today for open-ended dates, so the junior CV stops being eliminated once it passes two years.
+
+## Benchmark and methodology
+
+Put the [Kaggle Resume Dataset](https://www.kaggle.com/datasets/snehaanbhawal/resume-dataset) (`snehaanbhawal/resume-dataset`, 2,484 CVs) under `data/raw/`, keeping its `Resume/Resume.csv` and `data/data/<CATEGORY>/<ID>.pdf` layout. `data/` is not tracked by git.
 
 ```powershell
-.venv/Scripts/python -m uvicorn app.main:app --reload
+.venv/Scripts/python -m bench dataset-stats                     # check the dataset
+.venv/Scripts/python -m bench idle --seconds 120                # idle power
+.venv/Scripts/python -m bench run --pipeline green --n 300
+.venv/Scripts/python -m bench run --pipeline baseline --n 300
+.venv/Scripts/python -m bench compare                           # report.md and report.json
 ```
 
-Embedding modeli açılışta (lifespan) bir kez yüklenir. Varsayılan port 8000 üzerinde şu sayfalar açılır:
+- **Meter:** CodeCarbon (`tracking_mode="machine"`), one task per pipeline stage.
+- **Sources:** CPU from the Windows energy meter (RAPL), GPU from NVML, RAM as a fixed 10 W estimate.
+- **Net energy:** idle power × duration is subtracted; gross values are reported too.
+- **Fairness:** same CVs, order, LLM settings and machine; green and baseline runs alternate.
+- **Hardware:** Intel Core i5-11400H, RTX 3050 Ti Laptop GPU (4 GB).
 
-| Sayfa | Adres | Kim |
-|---|---|---|
-| Açık ilanlar | http://127.0.0.1:8000/ | aday |
-| İşveren girişi | http://127.0.0.1:8000/employer/login | işveren (`EMPLOYER_TOKEN`) |
-| Yeşil panel | http://127.0.0.1:8000/green | herkes |
+**Robustness checks** on Scenario A:
 
-### Beş dakikalık demo
+| Check | Effect on the result |
+|---|---|
+| Any measured idle power, 39 to 44 W | net energy difference stays between −67.6% and −68.1% |
+| GPU energy missed between stages (cross-checked with `nvidia-smi`) | gross difference moves from −66.7% to −65.9% |
+| Thermal throttling during some runs | duration and gross energy vary a lot, net energy stays within about ±6% |
 
-Demo CV'si `docs/demo/demo-cv.pdf` dosyasıdır. Akış SPEC §3'e göre:
+Full reports: [Scenario A evaluation](docs/plans/T-17-evaluation.md) · [report](docs/plans/T-17-report.md) · [default scenario evaluation](docs/plans/K1-evaluation.md) · [report](docs/plans/K1-report.md) (written in Turkish).
 
-1. İşveren olarak Backend Developer ilanını açın; sert filtreler ve ağırlıklı gereksinimler görünür.
-2. Aday olarak `demo-cv.pdf` dosyasını yükleyin, ön izlemeyi düzeltip onaylayın. "Dosyanız saklanmadı" mesajı görünür.
-3. Aynı CV'yi Accountant ilanına yükleyin. Ön izleme önceki onaylı veriden dolar ve "yeniden işlenmedi" der.
-4. Aynı CV'yi Backend Developer ilanına tekrar yükleyin. `DUPLICATE_APPLICATION` ile engellenir.
-5. İşveren olarak sıralı listeyi (anonim) açın, bir adayın matrisine bakın ve shortlist yapın. İletişim bilgisi yalnızca bu aşamada görünür.
-6. İlanı kapatın. Saklama kuralları çalışır ve panel sayaçları güncellenir.
-7. `/green` sayfasında karşılaştırma tablosu, sayaçlar ve sayfa ağırlığı görünür.
+## Limitations
 
-Canlı demo ölçüm yapmaz; web katmanı her zaman ölçüm izleyicisi olmadan çalışır. Panelin benchmark tablosu `data/bench/bench.db` dosyasını salt okunur açar.
+- **One laptop.** The numbers do not transfer directly to other hardware.
+- **Active storage is higher before retention:** +26% in Scenario A, because embeddings are stored. The saving appears once retention runs.
+- **Small baseline model** (`qwen2.5:3b`). Part of the quality advantage may come from its weak discrimination.
+- **Thermal conditions were not constant** during Scenario A.
+- **The default scenario was measured at N=50 only,** not at N=300.
+- **RAM energy is an estimate,** and embodied carbon is left out of the SCI figures.
+- **Anonymised, English dataset.** Contact extraction and Turkish headings are covered by synthetic tests only. Language and location filters are off in the benchmark.
+- **Parse cache visibility:** anyone holding the exact same PDF sees the previously confirmed profile in the preview, a consequence of hash-based caching.
+- **Demo-grade authentication:** the employer area is protected by a single token.
 
-## Testler
+## Tests
 
 ```powershell
 .venv/Scripts/python -m pytest -q
 ```
 
-Testler GPU ya da Ollama gerektirmez; embedding ve LLM çağrıları testlerde mock'lanır. Birim testleri zorunludur: `ingest/normalize`, `ingest/sections`, `scoring/matrix`, `scoring/filters` ve `privacy/retention`.
+1,075 tests; no GPU and no Ollama required, since embedding and LLM calls are mocked.
 
-## Benchmark ve ölçüm protokolü
+## Project layout
 
-Komutlar:
-
-```powershell
-.venv/Scripts/python -m bench idle --seconds 120
-.venv/Scripts/python -m bench run --pipeline green --n 50
-.venv/Scripts/python -m bench run --pipeline baseline --n 50
-.venv/Scripts/python -m bench compare
-.venv/Scripts/python -m bench dataset-stats
-.venv/Scripts/python -m bench parse-report
+```
+app/
+  web/        routes, templates, one CSS file
+  pipeline/   the flow shared by the web app and the benchmark
+  ingest/     PDF text, sections, dates, contact data
+  scoring/    embeddings, hard filters, score matrix
+  llm/        Ollama client and prompts
+  privacy/    retention rules (the only place that deletes)
+  green/      stage tracker, counters, page weight
+bench/        dataset sampling, baseline and green runners, quality metrics, report
+tests/
+docs/         SPEC, tasks, demo CVs, plans and measurement reports
 ```
 
-- `idle`: boşta güç (W) ölçer. Net enerji bu değerle düzeltilir.
-- `run --pipeline green|baseline`: bir koşu yapar. Diğer senaryo parametreleri için `--help` kullanın. K1'de kullanılan senaryo: `seed=42`, `jobs_per_cv=2`, `resubmit_rate=0.1`, `top_k=5`.
-- `compare`: koşuları `scenario_json` değerine göre gruplar, grup başına ortalama ± standart sapma hesaplar ve `data/bench/report.md` ile `report.json` dosyalarını yazar.
-- `dataset-stats`: veri setinin yapısını doğrular.
-- `parse-report`: CV ayrıştırma raporunu üretir (ayrıntı için `--help`).
+**Design documents:** [specification](docs/SPEC.md) · [tasks and acceptance criteria](docs/TASKS.md) · [plans and measurements](docs/plans)
 
-Ölçüm protokolü:
+---
 
-1. Güç planı "Dengeli", bilgisayar prizde.
-2. OneDrive ve diğer uygulamalar kapalı. Arka plan yükü düşük tutulur (K1'de %1'in altı).
-3. Git ağacı temiz olmalıdır. Koşunun commit hash'i kaydedilir.
-4. Boşta güç koşulardan önce ve sonra birkaç kez ölçülür (K1'de önce üç, sonra bir ölçüm; `idle --seconds 120`).
-5. Yeşil ve baseline koşuları dönüşümlü çalıştırılır. Her biri 3 kez tekrarlanır; K1'de toplam 6 koşu yapıldı.
-6. `compare` raporuna koşul tablosu (güç planı, OneDrive, git durumu, boşta güç) eklenir. Nihai koşullara uymayan koşular raporda uyarılır.
-
-Ölçüm yöntemi: CodeCarbon `OfflineEmissionsTracker` (`tracking_mode=machine`, ülke TUR), her aşama `stage("<ad>")` bağlam yöneticisiyle ölçülür. CPU enerjisi Windows Energy Meter Interface (RAPL) sayacından, GPU enerjisi NVML sayacından gelir; RAM enerjisi yüke bağlı olmayan 10 W sabit modeldir.
-
-Çıktılar `data/bench/` altına yazılır: `bench.db` (koşular ve aşama ölçümleri), `report.md` ve `report.json` (karşılaştırma), `idle_power.json` (boşta güç), `baseline_store/` (baseline'ın PDF deposu). `data/` git dışındadır.
-
-## Sonuçlar
-
-Değerlendirme iki senaryoda yapıldı; ikisinde de Dengeli güç planı ve prizde çalışma koşulu vardı. Ölçütler önceden belirlenmişti (K1) ve ikisinde de dördü geçti.
-
-### Senaryo A (N=300, `jobs_per_cv=1`, `resubmit_rate=0`; 300 başvuru, 3 tekrar)
-
-| Ölçüt | Baseline | Yeşil | Fark |
-|---|---|---|---|
-| Başvuru başına net enerji | 0,02230 ± 0,00132 Wh | 0,00720 ± 0,00043 Wh | −%67,7 |
-| Başvuru başına brüt enerji | 0,08358 Wh | 0,02780 Wh | −%66,7 |
-| LLM çağrısı | 300 | 60 | −%80,0 |
-| Retention sonrası depolama | 9.657.837 B | 212.992 B | −%97,8 |
-| precision@10 (eşik 0,767) | 0,867 | 0,900 | +0,033 |
-
-### Varsayılan senaryo (K1, N=50, `jobs_per_cv=2`, `resubmit_rate=0.1`; 111 başvuru, 3 tekrar)
-
-| Ölçüt | Kural | Baseline | Yeşil | Fark | Sonuç |
-|---|---|---|---|---|---|
-| Başvuru başına net enerji | yeşil < baseline | 0,01647 ± 0,00192 Wh | 0,01123 ± 0,00064 Wh | −%31,8 | GEÇTİ |
-| LLM çağrısı | yeşil < baseline | 111 | 44 | −%60,4 | GEÇTİ |
-| Retention sonrası depolama | yeşil < baseline | 3.777.982 B | 147.456 B | −%96,1 | GEÇTİ |
-| precision@10 | yeşil ≥ baseline − 0,10 (eşik 0,40) | 0,500 | 0,600 | +0,10 | GEÇTİ |
-
-Senaryo A'da tasarruf daha büyüktür, çünkü ilan başına yaklaşık 100 başvuru vardır ve LLM yalnızca ilk k aday için çağrılır; K1'de ilan başına yaklaşık 37 başvuru vardı.
-
-**Yıllık 1 milyon başvuru projeksiyonu (tahmin, ölçüm değil):** Senaryo A için net enerji yaklaşık 22,30 kWh'ye karşı 7,20 kWh. Doğrusal ekstrapolasyondur; bu dizüstü ve bu senaryo için geçerlidir.
-
-Ayrıntılar: `docs/plans/T-17-evaluation.md`.
-
-## Sınırlılıklar
-
-- **CPU ve RAM ölçümü:** CPU enerjisi Windows EMI (RAPL) paket sayacından gelir; ekran, SSD ve Wi-Fi gibi bileşenleri kapsamaz. RAM enerjisi sabit bir 10 W tahminidir, ölçülmüş bir değer değildir. CPU enerjisi TDP tahmini değildir.
-- **Gömülü karbon (M):** SCI hesabında M dışarıda bırakılmıştır: SCI = co2_g / başvuru sayısı.
-- **Filtreler:** Benchmark'ta dil ve konum filtreleri kapalıdır. Sert filtre yalnızca `min_years` üzerinde çalışır.
-- **Baseline modeli:** Baseline küçük bir 3B model (`qwen2.5:3b`) ile puanlar. Bu yüzden `overlap@k` yardımcı bir metriktir, ana kalite ölçütü `precision@k`'dır. Yeşil hattın kalite üstünlüğünün bir kısmı zayıf baseline'dan gelir.
-- **Net enerji ve boşta güç:** Net enerji boşta güce duyarlıdır; K1 koşularında 27 ile 42 W arası ölçüldü. Net fark bu aralıkta %31,5 ile %32,6 arasında kaldı. Bu yüzden brüt ve net değerler birlikte raporlanır.
-- **Kısa aşamalar:** Yaklaşık 100 ms'den kısa aşamaların (`hash`, `filter`, `score`, `rank`) enerjisi yaklaşıktır. GPU sayacı kabaca 100 ms adımlarla güncellenir. Karşılaştırmada toplam esas alınmalıdır.
-- **Ölçüm maliyeti:** İzleyici ve NVML okuma maliyeti green hattı biraz cezalandırır. Örneğin `extract` çağrısı başına 290 ms (yeşil) ve 270 ms (baseline). Bu nedenle sonuçlar muhafazakâr yönde yorumlanmalıdır.
-- **GPU enerjisi:** Aşama toplamları, koşu boyunca ölçülen GPU enerjisinin yaklaşık %3 ile %6'sını kaçırıyor (K1: %94,4 ile %97,1 yakalandı).
-- **LLM süresi:** Yeşil hattın LLM aşaması K1'de koşudan koşuya değişti (toplam süre 114 ile 199 s). T-17'deki ısıl kısıtlama gözlemi bunun büyük olasılıkla ısıl kısıtlamadan kaynaklandığını gösteriyor; tam olarak kanıtlanmış değildir.
-- **Isıl kısıtlama:** Senaryo A koşuları eşit olmayan ısıl koşullarda yapıldı (dizüstü yatağın üzerindeydi, run 11–12'de fan vardı). Net enerji kararlı kaldı (yaklaşık ±%6), ama süre ve brüt enerji tekrarlar arasında çok değişti.
-- **Varsayılan senaryo:** Yalnızca N=50'de ölçüldü; N=300'de koşulmadı.
-- **Aktif depolama:** Retention öncesi aktif depolama yeşil hatta baseline'dan büyüktür (Senaryo A: 12.169.216 B'a karşı 9.657.837 B, +%26), çünkü bölüm embedding'leri ve SQLite sayfaları saklanır. Kazanç retention sonrası ortaya çıkar.
-- **`min_years` filtresi:** Veri setinde medyan deneyim 12 yıl olduğundan filtre nadiren eler (K1'de 4 başvuru). Kalite farkı büyük ölçüde sıralamadan gelir.
-- **Veri seti:** Veri seti anonimleştirilmiştir; ad ve iletişim bilgileri şablon yer tutucularıyla değiştirilmiştir. İletişim bilgisi çıkarımı yalnızca sentetik testlerle doğrulanmıştır. Veri seti Türkçe içermez; Türkçe başlıklar da yalnızca sentetik testlerle sınanır.
-- **Önbellek gizliliği:** Parse önbelleği `raw_hash` ile anahtarlanır. Aynı PDF'e sahip herkes, önceki onaylı profili ön izlemede görebilir. Bu, SPEC §6.2'deki hash tasarımının bilinen bir sonucudur.
-- **Tek makine:** Tüm ölçümler tek bir dizüstünde (Intel Core i5-11400H, RTX 3050 Ti Laptop GPU, 4 GB VRAM) yapıldı. Sonuçlar başka donanımlara genellenemez.
-
-## Proje yapısı
-
-Dizin yapısı `docs/CLAUDE.md` içindeki "Layout" bölümünde açıklanmıştır. Tasarım kararları ve ölçüm kayıtları `docs/plans/` altındadır:
-
-- `docs/plans/measurement-gate.md`: ölçüm kapısı sonuçları (GPU, tracker maliyeti, CPU yöntemi, boşta güç)
-- `docs/plans/dataset-findings.md`: veri seti bulguları ve ayrıştırma çıkarımları
-- `docs/plans/K1-evaluation.md`: K1 değerlendirmesi (N=50)
-- `docs/plans/K1-report.md`: K1 benchmark raporu
-- `docs/plans/T-17-evaluation.md`: nihai değerlendirme (Senaryo A, N=300) ve projeksiyon
-- `docs/plans/T-17-report.md`: nihai benchmark raporu
+<div align="center">
+<sub>CENG 471 Green Software course project</sub>
+</div>

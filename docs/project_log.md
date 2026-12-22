@@ -258,3 +258,12 @@
 * **Details/Decisions:** The generator now holds a tuple of named CV specs; `demo-cv.pdf` content is unchanged. Verified with the real embedding model on a temporary SQLite database (seed with demo filters, `submit_upload` and `confirm_draft`, no LLM): demo-cv 0.855 rank 1, paraphrase 0.840 rank 2, frontend 0.818 rank 3, keywords 0.780 rank 4, junior eliminated by MIN_YEARS (1.8 years). No scoring code or weights changed; first draft of the texts already gave the wanted order. Score spread is narrow because the model compresses similarities.
 * **Issues & Resolutions:** None. Full pytest: 1075 passed. Temporary database deleted.
 ---
+
+---
+### [2026-12-22 05:33:39] — Claude Code
+* **Action/Task:** Rewrote README.md in English with result charts and flow, architecture and lifecycle diagrams.
+* **Files Affected:** `README.md`, `docs/assets/results-overview.svg`, `docs/assets/energy-by-stage.svg`, `docs/project_log.md`
+* **Details/Decisions:** Figures taken from `docs/plans/T-17-report.md` and `K1-evaluation.md`; diagrams are Mermaid, charts are static SVG. The test count (1,075) was checked with `pytest -q`; relative links and SVG XML were checked. No application code changed.
+* **Issues & Resolutions:** A local headless-browser preview was blocked by the permission classifier, so diagram rendering is checked on GitHub after the push.
+
+---
